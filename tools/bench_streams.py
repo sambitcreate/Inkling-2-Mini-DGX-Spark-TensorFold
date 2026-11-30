@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Decode (prose and code, 1..5 concurrent streams) and prefill (4k..128k) speeds against a server, using tools/bench.py for the request, the prose generator and the stats names.
 
-usage: bench.py URL [--decode-only] [--prefill-only] [--streams 1,2,3,4,5] [--sizes 5000,10000,...] (sizes count generated words: about 0.8 prompt tokens each, so the defaults give 4k to 126k tokens) [--tokens 256]
+usage: bench_streams.py [URL] [--decode-only] [--prefill-only] [--streams 1,2,3,4,5] [--sizes 5000,10000,...] (sizes count generated words: about 1.2 prompt tokens each with the checkpoint's tokenizer, so the defaults give ~6k to ~195k tokens; each row prints the server's own count) [--tokens 256] [--reps 3]
+       (URL defaults to API_URL, else http://127.0.0.1:PORT, as in tools/client.py)
 Decode: total tok/s = sum of the server's per-stream decode speeds, greedy, median of --reps runs.
 Prefill: fresh prose each run (nothing resumed from the prompt cache but the chat template's opening, a few dozen tokens every prompt shares and
 the row shows as "cached"), prompt tokens the server prefilled (prompt minus cached) / its prefill seconds.
@@ -38,7 +39,8 @@ def decode(prompt, streams, tokens):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("url")
+    p.add_argument("url", nargs="?", default=None,
+                   help="server base URL (default: API_URL, else http://127.0.0.1:PORT, as in tools/client.py)")
     p.add_argument("--decode-only", action="store_true")
     p.add_argument("--prefill-only", action="store_true")
     p.add_argument("--streams", default="1,2,3,4,5")
@@ -46,8 +48,10 @@ def main():
     p.add_argument("--sizes", default="5000,10000,20000,40000,80000,160000")
     p.add_argument("--reps", type=int, default=3)
     a = p.parse_args()
-    B.API_URL = a.url.rstrip("/")
-    B.URL = B.API_URL + "/v1/chat/completions"
+    if a.url:
+        B.API_URL = a.url.rstrip("/")
+        B.API_URL = B.API_URL[:-3] if B.API_URL.endswith("/v1") else B.API_URL   # as client.py accepts it
+        B.URL = B.API_URL + "/v1/chat/completions"
     if not a.prefill_only:
         for name, prompt in (("prose", PROSE), ("code", CODE)):
             decode(prompt, 1, 16)    # warm up

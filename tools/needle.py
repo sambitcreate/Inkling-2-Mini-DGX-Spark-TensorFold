@@ -5,6 +5,10 @@ Usage: tools/needle.py [label] [size]
   size: the prompt's length in tokens (default 200000; '128k', '1M' = 1,000,000 accepted; up to the server's window).
   NEEDLE_DEPTH (default 0.6) where the passphrase sits, SEED (default 7) the text, API_URL / PORT / MODEL as in
   client.py. The filler is sized with the server's /tokenize when it has one (else ~4 characters a token, said so).
+  NEEDLE_MAX_TOKENS (default 1024) is the reply budget: the model reasons before answering even at its lowest effort,
+  so the old hard-coded 64-token budget was spent inside the reasoning preamble and the answer came back empty at 32k,
+  128k and 200k (measured 2026-11-30). The reasoning preamble is content-dependent: 256 was enough for one 200k needle
+  and not for a 32k one, so the default leaves room.
 Prints the label, the prompt tokens the server counted, the prefill seconds it reported, and found yes/no.
 Exit 0 found, 1 not found, 2 could not run.
 """
@@ -34,8 +38,12 @@ def build(size: int, seed: int, depth: float):
 
 
 def main() -> int:
-    label = sys.argv[1] if len(sys.argv) > 1 else "needle"
-    size = client.parse_size(sys.argv[2]) if len(sys.argv) > 2 else 200_000
+    args = [a for a in sys.argv[1:] if a not in ("-h", "--help")]
+    if len(args) != len(sys.argv) - 1:
+        print(__doc__.strip())
+        return 0
+    label = args[0] if args else "needle"
+    size = client.parse_size(args[1]) if len(args) > 1 else 200_000
     if size > 1_048_576:
         raise client.ApiError(f"size {size} is above 1,048,576 tokens, the largest window this recipe serves")
     seed = int(os.environ.get("SEED", "7"))
@@ -44,7 +52,8 @@ def main() -> int:
     if not measured:
         print(f"{label}: note: sized at {cpt} characters a token (no /tokenize answer, or CHARS_PER_TOKEN set)",
               file=sys.stderr)
-    r = client.chat([{"role": "user", "content": prompt}], max_tokens=64, thinking=False, temperature=0.0, seed=1234)
+    r = client.chat([{"role": "user", "content": prompt}], max_tokens=int(os.environ.get("NEEDLE_MAX_TOKENS", "1024")),
+                    thinking=False, temperature=0.0, seed=1234)
     found = secret.lower() in r.content.lower()
     prefill = f"{r.prefill_seconds:.2f} s" if r.prefill_seconds is not None else "not reported"
     print(f"{label}: prompt {r.prompt_tokens} tokens (asked ~{size}), needle at {depth:.0%}, prefill {prefill}, "
