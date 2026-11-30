@@ -53,6 +53,22 @@ structured output and tool calling (`libtfgrammar.so`).
 
 ## Performance
 
+### Measured on 2026-11-30 (this build, this box)
+
+A hill-climb round on 2026-11-30 re-ran the shipped defaults against single-change and single-shape candidates on one
+GB10 (image `tensorfold-inkling2:c4-dc2ca8a`, upstream `Inkling-2-Mini`), with its own harness: fixed prompt panel, medians, control–candidate–control.
+**No candidate beat the defaults.** The two controls measured c1 66.2 / 68.0 tok/s, c8 220.4 / 217.2, prefill 8k / 32k / 128k
+about 6.0k / 5.8k / 4.85k tok/s, short TTFT 73–77 ms and startup 40.7 s; every candidate was flat or worse on its own
+target metric (`TF_INKLING2_PREFILL_TC=0` −19…−21 % prefill, `DRAFTS=0` −26…−36 % decode, `PARALLEL=12` at `CONTEXT=262144`
+refused at load because the engine's CUDA budget saw 49 GiB free after the weights while other work held memory, and so on).
+The only wins are serving shapes, and they trade the 262k horizon:
+`CONTEXT=131072 PARALLEL=8` buys a 16 GiB prompt cache in place of today's 1.3 GiB for c8 −3.5…−4.4 %, and
+`CONTEXT=131072 PARALLEL=12` gives 284.7 tok/s at 12 in flight. On this box the engine's own boot line reported
+`model 64.37 GiB`, 4.91 GiB a stream at 262144 and a 1.3 GiB prompt cache: the pool is whatever is free at load minus
+the reserve, so it shrinks when other containers hold memory. Harness, every candidate with its numbers and verdict,
+the noise band, the ceilings and the reproduce commands are in **[docs/optimisation-findings.md](docs/optimisation-findings.md)**.
+Those numbers come from that harness and are **not** comparable with the sparkDash tables below.
+
 ### sparkDash (DFlash2, v3: patches `0001`–`0049`)
 
 Measured with [sparkDash](https://github.com/MiaAI-Lab/sparkDash/) on one **NVIDIA DGX Spark** (GB10, `sm_121`). Settings:
@@ -102,7 +118,7 @@ Measured on one **NVIDIA DGX Spark** (GB10, `sm_121`) with `CONTEXT=262144` (`pr
 **Zero quality loss verified (v3):**
 - Every patch in `0045`–`0049` is **bit-identical** (`0045`, `0047`, `0048`, `0049`) or **planner-only** (`0046`), preserving exact greedy outputs and the exact target sampling distribution.
 - **`tools/exact.py` (6/6 PASS):** `bf16` and `fp8` KV cache × pads `0`, `3k`, and `24k` — drafted, `"draft": false`, and concurrent replies match token for token.
-- **Exact-law unit tests (`zig test mini_bv.zig`):** **10/10 PASS** (exact enumeration and Monte Carlo verification of Block Verification & full-vocabulary compressed rows).
+- **Exact-law unit tests (`zig test mini_bv.zig`, in the TensorFold tree the image builds — that tree is not part of this repository):** **10/10 PASS** (exact enumeration and Monte Carlo verification of Block Verification & full-vocabulary compressed rows).
 - **Token SHA parity:** bit-identical reply SHAs across `plain1`, `greedy1`, and all `pre4k`–`pre128k` prompts.
 
 ### sparkDash (DFlash2, patches `0001`–`0030`)
@@ -291,10 +307,10 @@ All defaults live in [`scripts/config.sh`](scripts/config.sh). Override them fro
 | --- | --- | --- |
 | `RERISKED` | `0` | `0`: upstream `Inkling-2-Mini` (auto-fetched); `1`: local `Inkling-2-Mini-Derisked` |
 | `MODEL_DIR` | `$HOME/models/hf/Inkling-2-Mini` | checkpoint folder, mounted read-only at `/models/ink` |
-| `PARALLEL` | `8` | concurrent request slots (each gets a full `CONTEXT` window) |
-| `CONTEXT` | `262144` | prompt + reply window a stream (up to `1048576`) |
+| `PARALLEL` | `8` | concurrent request slots (each gets a full `CONTEXT` window); at `CONTEXT=262144` the engine fits 8 on a box that is otherwise busy (12 needs ~64 GiB of windows and was refused at load), and 12 measure 284.7 tok/s at `CONTEXT=131072` |
+| `CONTEXT` | `262144` | prompt + reply window a stream (up to `1048576`); each stream reserves the whole window, so a smaller window leaves more room for the prompt cache (`131072 × 8` gets the engine's full 16 GiB pool) |
 | `KV_DTYPE` | `fp8` | target KV cache: `fp8` or `bf16` (exact) |
-| `DRAFTS` | `1` | `1`: draft with `DRAFTER`; `0`: `--no-drafts` |
+| `DRAFTS` | `1` | `1`: draft with `DRAFTER`; `0`: `--no-drafts` (measured 26–36 % slower decode end to end) |
 | `DRAFTER` | `dflash2` | `dflash2`: the DFlash2 draft model (`--drafter /models/draft`); `dspark`: the checkpoint's DSpark head (`--drafter /models/ink`) |
 | `DRAFTER_DIR` | `$HOME/models/hf/Inkling-2-Mini-DFlash2` | DFlash2 folder (auto-fetched), mounted read-only at `/models/draft` |
 | `VISION` | `1` | `1`: Inkling 2 vision tower (`--vision`, ~0.59 GiB, PNG/JPEG/WebP); `0`: text only |
@@ -304,9 +320,9 @@ All defaults live in [`scripts/config.sh`](scripts/config.sh). Override them fro
 | `TEMPERATURE` / `TOP_P` / `TOP_K` | `1.0` / `1.0` / `0` | default sampling (a request's own values win) |
 | `MAX_TOKENS` | `32768` | reply budget when a request sets none |
 | `PORT` / `HOST` | `8888` / `0.0.0.0` | API listen address |
-| `TENSORFOLD_MEMORY_RESERVE_GIB` | `9` | memory kept free when sizing the KV and prompt-cache pool |
+| `TENSORFOLD_MEMORY_RESERVE_GIB` | `9` | memory kept free when sizing the KV and prompt-cache pool: the pool is `min(free at load − this, 16 GiB)`, so it also doubles as the load-time floor the start gate checks |
 | `TF_INKLING2_ATTN_FP8` | `1` | FP8 attention projections (`0` for exact bf16) |
-| `TF_INKLING2_PREFILL_TC` | `1` | Blackwell native FP4/MXFP8 prefill tensor cores (`0` for exact bf16 MMA) |
+| `TF_INKLING2_PREFILL_TC` | `1` | Blackwell native FP4/MXFP8 prefill tensor cores (`0` for exact bf16 MMA); the whole quantised prompt-MoE stack this switch controls is worth +26 % / +27 % / +23 % prefill at 8k / 32k / 128k (measured) |
 | `TF_INKLING2_ATTN_FP8_TC` | `1` | FP8 tensor-core prompt attention projections (`0` for exact bf16 activations; decode stays bf16) |
 | `NATIVE_FP_DECODE` | `1` | build with `-Dnative-fp-decode` (sm_121a's native FP4/FP8 decode in the expert kernels; exact) |
 
@@ -369,7 +385,7 @@ How it works, the switches, all results and the caveats are in **[docs/patch-005
 | `tools/exact.py` | greedy replies: drafted, `"draft": false` and concurrent must match token for token |
 | `tools/prompt_reuse.py` | multi-turn prompt cache reuse |
 | `tools/needle.py` | passphrase retrieval in a ~200k-token haystack |
-| `tools/bench_streams.py` | decode at 1 to N concurrent requests and prefill 4k to 128k |
+| `tools/bench_streams.py` | decode at 1 to N concurrent requests and prefill ~6k to ~195k tokens (default `--sizes`; the prose is ~1.21 tokens a word) |
 | `tools/client.py` | CLI chat client and shared helpers |
 
 ## Repository layout
